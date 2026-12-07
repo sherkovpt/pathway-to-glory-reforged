@@ -12,7 +12,7 @@
 [![Missions](https://img.shields.io/badge/campaign-14%20missions-6B4F2A?style=flat-square)](#features)
 [![Maps](https://img.shields.io/badge/skirmish-12%20maps-6B4F2A?style=flat-square)](#features)
 [![Languages](https://img.shields.io/badge/languages-6-6B4F2A?style=flat-square)](#features)
-[![Tests](https://img.shields.io/badge/tests-24%20passing-2E7D32?style=flat-square)](#testing)
+[![Tests](https://img.shields.io/badge/tests-26%20passing-2E7D32?style=flat-square)](#testing)
 [![Status](https://img.shields.io/badge/status-playable-2E7D32?style=flat-square)](#status)
 
 <br>
@@ -161,7 +161,7 @@ tools/          offline helpers (HD asset export)
 
 ```bash
 cd ptg_reforged
-cargo test --release      # 24 tests: archive, all 26 maps, rules, combat, campaign, rendering
+cargo test --release      # 26 tests: archive, all 26 maps, rules, combat, campaign, win conditions, data references
 cargo clippy --release --all-targets
 ```
 

@@ -147,9 +147,14 @@ async fn main() {
     }
 
     let mut shot_cpu_ms: Vec<f32> = Vec::new();
+    // Dev: `PTG_SHOT_REC=<dir>` (with `PTG_UI_SHOTS`) records a scripted battle scene frame by frame
+    // at a fixed 1/30 s step (README GIF). Frames `REC_START..REC_END` are written as PNGs.
+    let shot_rec_dir: Option<String> = ui_shots_dir.as_ref().and_then(|_| std::env::var("PTG_SHOT_REC").ok());
+    const REC_START: u32 = 300;
+    const REC_END: u32 = 600;
     loop {
         let frame_t0 = std::time::Instant::now();
-        let dt = get_frame_time().min(0.05);
+        let dt = if shot_rec_dir.is_some() && shot_frame >= 262 { 1.0 / 30.0 } else { get_frame_time().min(0.05) };
         if ui_shots_dir.is_some() {
             match shot_frame {
                 45 => screen = AppScreen::Title,
@@ -172,11 +177,11 @@ async fn main() {
                         cam = BattleCamera::new(x, y);
                     }
                 }
-                300 => cam.zoom = 4.5,
-                314 => cam.zoom = render::battle_renderer::DEFAULT_ZOOM,
-                320 => show_pause_menu = true,
-                365 => show_pause_menu = false,
-                366 => show_big_map = true,
+                300 if shot_rec_dir.is_none() => cam.zoom = 4.5,
+                314 if shot_rec_dir.is_none() => cam.zoom = render::battle_renderer::DEFAULT_ZOOM,
+                320 if shot_rec_dir.is_none() => show_pause_menu = true,
+                365 if shot_rec_dir.is_none() => show_pause_menu = false,
+                366 if shot_rec_dir.is_none() => show_big_map = true,
                 _ => {}
             }
         }
@@ -574,7 +579,9 @@ async fn main() {
                         let sel_dead = bw
                             .selected_unit
                             .and_then(|i| bw.units.get(i))
-                            .map(|u| !u.is_operational() || u.faction != bw.active_faction || u.is_ai_controlled)
+                            // A soldier that just died is re-selected by the world after the death
+                            // animation (`DEAD_ANIM_DELAY`), not instantly here.
+                            .map(|u| u.alive && (!u.is_operational() || u.faction != bw.active_faction || u.is_ai_controlled))
                             .unwrap_or(true);
                         if sel_dead {
                             bw.selected_unit = bw.units.iter().position(|u| {
@@ -1362,6 +1369,12 @@ async fn main() {
                     }
                 }
             }
+            if let (Some(rdir), Some(bw)) = (shot_rec_dir.as_ref(), world.as_mut()) {
+                record_scene_step(bw, &db, shot_frame, REC_START, &mut cam);
+                if (REC_START..REC_END).contains(&shot_frame) {
+                    get_screen_data().export_png(&format!("{}/f{:04}.png", rdir, shot_frame - REC_START));
+                }
+            }
             if shot_frame == 412 && std::env::var_os("PTG_SHOT_DEBRIEF").is_some() {
                 show_big_map = false;
                 if let Some(bw) = world.as_mut() {
@@ -1369,6 +1382,7 @@ async fn main() {
                 }
             }
             let name = match shot_frame {
+                _ if shot_rec_dir.is_some() => None,
                 425 if std::env::var_os("PTG_SHOT_DEBRIEF").is_some() => Some("09_debrief"),
                 40 => Some("01_language"),
                 85 => Some("02_title"),
@@ -1401,7 +1415,14 @@ async fn main() {
                 );
             }
             shot_frame += 1;
-            if shot_frame > if std::env::var_os("PTG_SHOT_DEBRIEF").is_some() { 430 } else { 410 } {
+            let last = if shot_rec_dir.is_some() {
+                REC_END
+            } else if std::env::var_os("PTG_SHOT_DEBRIEF").is_some() {
+                430
+            } else {
+                410
+            };
+            if shot_frame > last {
                 break;
             }
         }
@@ -1427,6 +1448,77 @@ async fn main() {
                 SoundEvent::Path(p) => audio.play_sfx(&pak, &p, 0.9).await,
             }
         }
+    }
+}
+
+/// Dev: scripted battle scene for `PTG_SHOT_REC` (SP1, the first Italian trench). The squad
+/// advances, a grenade, a bazooka rocket and a sniper round go in; the defenders react.
+fn record_scene_step(bw: &mut BattleWorld, db: &GameDatabase, frame: u32, start: u32, cam: &mut BattleCamera) {
+    let allies: Vec<usize> = (0..bw.units.len())
+        .filter(|&i| bw.units[i].faction == Faction::Allies && bw.units[i].alive && !bw.units[i].is_vehicle)
+        .collect();
+    let with_weapon = |bw: &BattleWorld, pred: &dyn Fn(&str) -> bool| -> Option<(usize, usize)> {
+        allies.iter().find_map(|&i| bw.units[i].weapons.iter().position(|w| pred(&w.category)).map(|wi| (i, wi)))
+    };
+    let nearest_enemy = |bw: &BattleWorld, x: f32, y: f32| -> Option<usize> {
+        (0..bw.units.len())
+            .filter(|&i| bw.units[i].faction == Faction::Axis && bw.units[i].alive && bw.units[i].mounted_in.is_none())
+            .min_by(|&a, &b| {
+                let da = (bw.units[a].x - x).hypot(bw.units[a].y - y);
+                let db_ = (bw.units[b].x - x).hypot(bw.units[b].y - y);
+                da.total_cmp(&db_)
+            })
+    };
+    let fire = |bw: &mut BattleWorld, shooter: Option<(usize, usize)>| {
+        if let Some((si, wi)) = shooter {
+            bw.units[si].active_weapon = wi;
+            bw.units[si].ap = bw.units[si].max_ap;
+            bw.selected_unit = Some(si);
+            let (sx, sy) = (bw.units[si].x, bw.units[si].y);
+            if let Some(t) = nearest_enemy(bw, sx, sy) {
+                let (tx, ty) = (bw.units[t].x, bw.units[t].y);
+                bw.execute_attack(si, tx, ty, Some(t), db, false);
+            }
+        }
+    };
+    // Keep the frame clean: no tutorial radio tips during the recording.
+    bw.bootcamp_tip = None;
+    let r = frame as i64 - start as i64;
+    match r {
+        -30 => {
+            let spots = [(118.0, 712.0), (146.0, 700.0), (172.0, 712.0), (132.0, 732.0), (160.0, 735.0)];
+            for (k, &i) in allies.iter().enumerate() {
+                let (x, y) = spots[k % spots.len()];
+                bw.units[i].x = x;
+                bw.units[i].y = y;
+                bw.units[i].ap = bw.units[i].max_ap;
+                bw.units[i].facing = 1;
+            }
+            bw.banner_timer = 0.0;
+            bw.nav_version = bw.nav_version.wrapping_add(1);
+            bw.recompute_visibility();
+            *cam = BattleCamera::new(185.0, 640.0);
+            cam.zoom = 1.9;
+        }
+        6 => {
+            if let Some(&a) = allies.first() {
+                bw.selected_unit = Some(a);
+                bw.order_move(a, 176.0, 648.0);
+            }
+            if let Some(&b) = allies.get(1) {
+                bw.order_move(b, 130.0, 652.0);
+            }
+        }
+        70 => fire(bw, with_weapon(bw, &|c| c == "grenade")),
+        135 => fire(bw, with_weapon(bw, &|c| c.starts_with("rocketlauncher"))),
+        200 => fire(bw, with_weapon(bw, &|c| c == "sniperrifle")),
+        235 => {
+            if let Some(&c) = allies.get(2) {
+                bw.selected_unit = Some(c);
+                bw.order_move(c, 196.0, 664.0);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -3034,16 +3126,14 @@ mod tests {
         );
 
         // 2) EOB parser reads z_base on tree canopies AND parses polygons+circles sequentially!
-        let tree_raw = pak
-            .read_path("sprites/export/pantelleria/trees/tree_1_00.eob")
-            .or_else(|| pak.read_path("sprites/export/sicily/trees/tree_1_00.eob"));
-        if let Some(raw) = tree_raw {
-            let eob = EobObject::parse(&raw, "tree_1_00.eob").expect("parse tree");
-            assert!(
-                eob.primary_polys.iter().any(|p| p.z_base >= 20),
-                "Tree canopy must carry z_base >= 20 so ground units aren't blinded under leaves!"
-            );
-        }
+        let raw = pak
+            .read_path("sprites/export/pantelleria/pan_tree_1_00.eob")
+            .expect("SP1 tree object must exist in data.pak");
+        let eob = EobObject::parse(&raw, "pan_tree_1_00.eob").expect("parse tree");
+        assert!(
+            eob.primary_polys.iter().any(|p| p.z_base >= 20),
+            "Tree canopy must carry z_base >= 20 so ground units aren't blinded under leaves!"
+        );
 
         // 3) Skirmish vs AI as Axis must NOT trigger `allied_ai_phase` (no 2 consecutive Allied turns!)
         let mut save = CampaignSave::load_or_create(&db);
@@ -3213,7 +3303,13 @@ mod audit_fix_tests {
         let mut assets = RenderAssets::new_headless();
         let mut maps: Vec<(String, GameMode, usize)> = Vec::new();
         for (mi, m) in db.sp_missions.iter().enumerate() { maps.push((m.level_file.clone(), GameMode::Campaign(mi), m.soldier_count)); }
-        for m in &db.mp_maps { maps.push((m.level_file.clone(), GameMode::SkirmishAi, 6)); }
+        let soak_mode = std::env::var("SOAK_MODE").unwrap_or_default();
+        if soak_mode == "hotseat" || soak_mode == "axis" { maps.clear(); }
+        for m in &db.mp_maps {
+            let gm = if soak_mode == "hotseat" { GameMode::Hotseat2P } else { GameMode::SkirmishAi };
+            maps.push((m.level_file.clone(), gm, 6));
+        }
+        let player_fac = if soak_mode == "axis" { Faction::Axis } else { Faction::Allies };
         let only = std::env::var("SOAK_ONLY").ok();
         let seeds: u32 = std::env::var("SOAK_SEEDS").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
         for (file, mode, n) in maps {
@@ -3222,7 +3318,7 @@ mod audit_fix_tests {
             let raw = pak.read_path(&format!("levels/{}", file)).unwrap();
             let lvl = TeeLevel::parse(&file, &raw).unwrap();
             let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let mut bw = BattleWorld::load(lvl, mode, Faction::Allies, &save.roster, n, &pak, &db, &mut assets);
+                let mut bw = BattleWorld::load(lvl, mode, player_fac, &save.roster, n, &pak, &db, &mut assets);
                 let chaos = std::env::var_os("SOAK_CHAOS").is_some();
                 bw.sim_autoplay = !chaos;
                 let mut rng: u32 = 0x9E37_79B9 ^ (seed.wrapping_mul(2_654_435_761)) ^ file.len() as u32;
@@ -3236,7 +3332,7 @@ mod audit_fix_tests {
                 let t0 = std::time::Instant::now();
                 while bw.outcome == BattleOutcome::Ongoing && bw.turn_number < 30 {
                     bw.update(0.1, &db);
-                    if chaos && bw.active_faction == Faction::Allies && !bw.allied_ai_phase {
+                    if chaos && bw.active_faction == player_fac && !bw.allied_ai_phase {
                         if !bw.any_unit_moving() {
                             if actions_this_turn >= 30 {
                                 actions_this_turn = 0;
@@ -3246,7 +3342,7 @@ mod audit_fix_tests {
                                 let n = bw.units.len();
                                 // Mostly own soldiers, sometimes any unit (dead, enemy, vehicle) to probe the guards.
                                 let ui = if rnd() % 5 == 0 { rnd() as usize % n } else {
-                                    let own: Vec<usize> = (0..n).filter(|&i| bw.units[i].faction == Faction::Allies && bw.units[i].alive).collect();
+                                    let own: Vec<usize> = (0..n).filter(|&i| bw.units[i].faction == player_fac && bw.units[i].alive).collect();
                                     if own.is_empty() { rnd() as usize % n } else { own[rnd() as usize % own.len()] }
                                 };
                                 bw.selected_unit = Some(ui);
@@ -3259,7 +3355,7 @@ mod audit_fix_tests {
                                         let wl = bw.units[ui].weapons.len();
                                         if wl > 0 { bw.units[ui].active_weapon = rnd() as usize % wl; }
                                         bw.units[ui].aim_extra_ap = [0, 2, 4, 6][rnd() as usize % 4];
-                                        let enemies: Vec<usize> = (0..n).filter(|&i| bw.units[i].faction == Faction::Axis && bw.units[i].alive).collect();
+                                        let enemies: Vec<usize> = (0..n).filter(|&i| bw.units[i].faction == player_fac.enemy() && bw.units[i].alive).collect();
                                         if !enemies.is_empty() && rnd() % 3 != 0 {
                                             let t = enemies[rnd() as usize % enemies.len()];
                                             let (tx, ty) = (bw.units[t].x, bw.units[t].y);
@@ -3323,6 +3419,202 @@ mod audit_fix_tests {
                     println!("SOAK {:28} s{} PANIC {}", file, seed, msg);
                 }
             }
+            }
+        }
+    }
+
+    /// Every asset path, sound effect and text id the code asks for exists in `data.pak`.
+    #[test]
+    fn code_references_resolve_in_data_pak() {
+        use super::assets::gamedata::GameLanguage;
+        let pak = PakArchive::locate_and_open().unwrap();
+        let mut db = GameDatabase::load(&pak);
+        // 1) Every literal asset path in the source exists in data.pak.
+        let mut srcs = Vec::new();
+        fn walk(d: &std::path::Path, out: &mut Vec<(String, String)>) {
+            for e in std::fs::read_dir(d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() { walk(&p, out); } else if p.extension().map(|x| x == "rs").unwrap_or(false) {
+                    out.push((p.display().to_string(), std::fs::read_to_string(&p).unwrap()));
+                }
+            }
+        }
+        walk(std::path::Path::new("src"), &mut srcs);
+        let mut missing_paths = std::collections::BTreeSet::new();
+        let mut ids = std::collections::BTreeSet::new();
+        for (f, t) in &srcs {
+            for chunk in t.split('"').skip(1).step_by(2) {
+                let c = chunk;
+                if c.contains('{') || c.contains(' ') || c.contains('<') || c.contains('*') { continue; }
+                if (c.ends_with(".tc") || c.ends_with(".eob") || c.ends_with(".spc") || c.ends_with(".tee") || (c.ends_with(".txt") && c.contains('/')))
+                    && (c.starts_with("images/") || c.starts_with("sprites/") || c.starts_with("sound/") || c.starts_with("data/") || c.starts_with("levels/") || c.starts_with("menus/"))
+                    && !pak.has_path(c) {
+                    missing_paths.insert(format!("{} ({})", c, f.rsplit(std::path::is_separator).next().unwrap_or("")));
+                }
+                if c.len() == 7 && c.starts_with("id_") && c[3..].chars().all(|ch| ch.is_ascii_digit()) { ids.insert(c.to_string()); }
+            }
+        }
+        println!("AUDIT3 missing literal paths: {}", missing_paths.len());
+        for m in &missing_paths { println!("   path {}", m); }
+        // 2) Sound effects named in code.
+        let mut fx: Vec<&str> = vec!["aa_raid","artillery","bullet_flesh","bullet_ground","bullet_metal","bullet_miss","change_stance","change_weapon","exp_metal","invalid_action","medkit","menu_move","message_arrived","mission_failed","mission_start","mission_successful","radio_off1","radio_on","turn_start","menu_select","soldier_select",
+            "rifle","sniperrifle","submachinegun_auto","assaultrifle_auto","lightmachinegun","heavymachinegun","pistol","rocketlauncher_heavy","flame_thrower","grenade_throw","portablemortar","tank_gun","anti_tank","radio_on1","radio_on2",
+            "exp_charges","exp_grenade","exp_ground","jeep","move_crouch","move_ground","move_stand","tank","truck"];
+        fx.sort();
+        let miss_fx: Vec<&&str> = fx.iter().filter(|n| !pak.has_path(&format!("sound/fx/{}.spc", n))).collect();
+        println!("AUDIT3 missing fx: {:?}", miss_fx);
+        for dir in ["AnnAmer", "AnnGer"] {
+            for k in ["Mission_won","Mission_lost","Campaign_won","Campaign_lost","Rally_point_taken","Rally_point_lost","Reinforcements"] {
+                let ok = pak.has_path(&format!("sound/{}/{}.spc", dir, k)) || pak.has_path(&format!("sound/{}/{}1.spc", dir, k));
+                if !ok { println!("AUDIT3 missing announcer {}/{}", dir, k); }
+            }
+        }
+        // 3) Text ids used in code exist in every language.
+        for lang in [GameLanguage::English, GameLanguage::Portuguese, GameLanguage::Spanish, GameLanguage::French, GameLanguage::German, GameLanguage::Italian] {
+            db.set_language(&pak, lang);
+            let miss: Vec<&String> = ids.iter().filter(|k| !db.strings.contains_key(k.as_str())).collect();
+            println!("AUDIT3 {:?}: {} strings, {} code ids missing {:?}", lang, db.strings.len(), miss.len(), miss.iter().take(10).collect::<Vec<_>>());
+            assert!(miss.is_empty(), "{:?} is missing text ids {:?}", lang, miss);
+        }
+        println!("AUDIT3 code ids: {}", ids.len());
+        // The Italian face path is an alias redirected to an existing German face in the renderer.
+        missing_paths.retain(|m| !m.starts_with("images/menu/soldier_faces/Ger-ita-23-001-001.tc"));
+        assert!(missing_paths.is_empty(), "missing asset paths: {:?}", missing_paths);
+        assert!(miss_fx.is_empty(), "missing sound effects: {:?}", miss_fx);
+    }
+
+    /// Long (~40 s): plays the whole 14-mission campaign (with lost attempts and retries) and checks
+    /// unlocks, roster size, KIA replacements, ranks, medals and attributes after every mission.
+    #[test]
+    #[ignore]
+    fn campaign_progression_soak() {
+        use super::game::ai::TacticalAi;
+        use super::game::campaign::CampaignSave;
+        use super::game::world::{BattleOutcome, GameMode};
+        let pak = PakArchive::locate_and_open().unwrap();
+        let db = GameDatabase::load(&pak);
+        let mut save = CampaignSave::load_or_create(&db);
+        save.roster.clear();
+        save.unlocked_mission = 0;
+        save.completed_missions.clear();
+        save.total_kills = 0;
+        save.total_missions_won = 0;
+        save.ensure_full_roster(&db);
+        let roster_n = save.roster.len();
+        let mut assets = RenderAssets::new_headless();
+        let mut problems = Vec::new();
+        let mut plan: Vec<(usize, bool)> = Vec::new();
+        for mi in 0..db.sp_missions.len() {
+            if mi == 3 || mi == 9 { plan.push((mi, false)); } // a lost attempt, then the retry
+            plan.push((mi, true));
+        }
+        for (mi, win) in plan {
+            if mi > save.unlocked_mission { problems.push(format!("SP{} not unlocked (unlocked {})", mi + 1, save.unlocked_mission)); }
+            let m = &db.sp_missions[mi];
+            let raw = pak.read_path(&format!("levels/{}", m.level_file)).unwrap();
+            let lvl = TeeLevel::parse(&m.level_file, &raw).unwrap();
+            let mut bw = BattleWorld::load(lvl, GameMode::Campaign(mi), Faction::Allies, &save.roster, m.soldier_count, &pak, &db, &mut assets);
+            let deployed: Vec<usize> = bw.units.iter().filter_map(|u| u.roster_idx).collect();
+            if deployed.len() != m.soldier_count.min(roster_n) { problems.push(format!("SP{} deployed {} of {}", mi + 1, deployed.len(), m.soldier_count)); }
+            if deployed.iter().any(|&r| !save.roster[r].alive) { problems.push(format!("SP{} deployed a KIA soldier", mi + 1)); }
+            bw.sim_autoplay = true;
+            let mut ai = TacticalAi::new();
+            let mut ticks = 0;
+            while bw.outcome == BattleOutcome::Ongoing && bw.turn_number < 4 && ticks < 20_000 { bw.update(0.1, &db); ai.update(&mut bw, &db, 0.1); ticks += 1; }
+            // Make sure at least one survivor exists for a win.
+            if win && !bw.units.iter().any(|u| u.roster_idx.is_some() && u.alive) {
+                if let Some(u) = bw.units.iter_mut().find(|u| u.roster_idx.is_some()) { u.alive = true; u.hp = 30; }
+            }
+            let kills_before = save.total_kills;
+            let dbf = save.record_mission_result(mi, win, &bw.units, &db);
+            let kia = bw.units.iter().filter(|u| u.roster_idx.is_some() && !u.alive).count();
+            println!("CAMP SP{:2} {} kia {} kills+{} unlocked {} won {} roster {} ranks {:?}", mi + 1, if win {"WIN "} else {"LOSS"}, kia, save.total_kills - kills_before, save.unlocked_mission, save.total_missions_won, save.roster.len(),
+                save.roster.iter().map(|r| r.rank).collect::<Vec<_>>());
+            let _ = dbf;
+            // Invariants
+            if save.roster.len() != roster_n { problems.push(format!("roster size {} != {}", save.roster.len(), roster_n)); }
+            if save.roster.iter().filter(|r| r.alive).count() < roster_n { problems.push(format!("after SP{} only {} alive in roster", mi + 1, save.roster.iter().filter(|r| r.alive).count())); }
+            let mut names: Vec<&String> = save.roster.iter().map(|r| &r.name).collect();
+            names.sort(); let n0 = names.len(); names.dedup();
+            if names.len() != n0 { problems.push(format!("duplicate roster names after SP{}", mi + 1)); }
+            for r in &save.roster {
+                if r.rank > 8 { problems.push(format!("{} rank {}", r.name, r.rank)); }
+                let mut md = r.medals.clone(); md.sort(); let l = md.len(); md.dedup();
+                if md.len() != l { problems.push(format!("{} duplicate medals", r.name)); }
+                if r.base_ap <= 0 || r.base_hp <= 0 { problems.push(format!("{} unrolled attributes", r.name)); }
+            }
+            if win && !save.completed_missions.contains(&mi) { problems.push(format!("SP{} not in completed", mi + 1)); }
+        }
+        println!("CAMP completed {:?} unlocked {} total_won {}", save.completed_missions, save.unlocked_mission, save.total_missions_won);
+        for p in &problems { println!("   PROBLEM {}", p); }
+        assert!(problems.is_empty(), "{} campaign problems", problems.len());
+        assert_eq!(save.completed_missions.len(), db.sp_missions.len());
+    }
+
+    /// Each campaign mission's scripted win condition can actually be met on its own.
+    #[test]
+    fn every_campaign_win_trigger_is_achievable() {
+        let pak = PakArchive::locate_and_open().unwrap();
+        let db = GameDatabase::load(&pak);
+        for m in &db.sp_missions {
+            let raw = pak.read_path(&format!("levels/{}", m.level_file)).unwrap();
+            let lvl = TeeLevel::parse(&m.level_file, &raw).unwrap();
+            let wins: Vec<String> = lvl.triggers.iter().filter(|t| t.action.to_ascii_lowercase().contains("wingame allies"))
+                .map(|t| format!("[t{} a{} {:?}] {}", t.trigger_type, t.target_tag, t.region, t.condition.lines().collect::<Vec<_>>().join(" ").trim())).collect();
+            println!("WIN {:28} {}", m.level_file, if wins.is_empty() { "(only: eliminate all)".to_string() } else { wins.join(" || ") });
+        }
+        // Empirically satisfy each win trigger alone on a fresh world.
+        use super::game::campaign::CampaignSave;
+        use super::game::world::{BattleOutcome, GameMode};
+        let save = CampaignSave::load_or_create(&db);
+        let mut assets = RenderAssets::new_headless();
+        for (mi, m) in db.sp_missions.iter().enumerate() {
+            let raw = pak.read_path(&format!("levels/{}", m.level_file)).unwrap();
+            let triggers = TeeLevel::parse(&m.level_file, &raw).unwrap().triggers;
+            for t in triggers.iter().filter(|t| t.action.to_ascii_lowercase().contains("wingame allies")) {
+                let lvl = TeeLevel::parse(&m.level_file, &raw).unwrap();
+                let mut bw = BattleWorld::load(lvl, GameMode::Campaign(mi), Faction::Allies, &save.roster, m.soldier_count, &pak, &db, &mut assets);
+                let cond = t.condition.to_ascii_lowercase();
+                let mut how = String::new();
+                if cond.contains("groupmembers") {
+                    let groups: Vec<u32> = cond.split("groupmembers(").skip(1).filter_map(|x| x.split(')').next()?.parse().ok()).collect();
+                    let mut killed = 0;
+                    for u in bw.units.iter_mut() {
+                        if groups.contains(&u.spawn_tag) && u.faction == Faction::Axis && u.alive { u.alive = false; u.hp = 0; killed += 1; }
+                    }
+                    how = format!("killed groups {:?} ({} units)", groups, killed);
+                } else if cond.contains("maxhp") || cond.contains("hp(") {
+                    let tags: Vec<u32> = if cond.contains("hp(") {
+                        cond.split("hp(").skip(1).filter_map(|x| x.split(')').next()?.parse().ok()).collect()
+                    } else { vec![t.target_tag as u32] };
+                    let mut hit = 0;
+                    for p in bw.props.iter_mut() { if tags.contains(&p.tag) || (t.target_tag == 0 && p.is_objective) { p.hp = 0; hit += 1; } }
+                    for u in bw.units.iter_mut() { if tags.contains(&(u.map_instance_id as u32)) { u.hp = 1; hit += 1; } }
+                    how = format!("damaged tags {:?} ({} objects)", tags, hit);
+                } else if cond.contains("axis=0") || cond.contains("axis<1") && t.region.is_none() {
+                    for u in bw.units.iter_mut() { if u.faction == Faction::Axis { u.alive = false; u.hp = 0; } }
+                    how = "eliminated all axis".into();
+                }
+                if let Some((x0, y0, x1, y1)) = t.region {
+                    let (minx, maxx, miny, maxy) = (x0.min(x1) as f32, x0.max(x1) as f32, y0.min(y1) as f32, y0.max(y1) as f32);
+                    // kill axis inside the box if the condition needs it
+                    if cond.contains("axis") { for u in bw.units.iter_mut() { if u.faction == Faction::Axis && u.x >= minx && u.x <= maxx && u.y >= miny && u.y <= maxy { u.alive = false; u.hp = 0; } } }
+                    let ai = bw.units.iter().position(|u| u.faction == Faction::Allies && u.alive && !u.is_vehicle && !u.is_ai_controlled && u.mounted_in.is_none()).unwrap();
+                    bw.units[ai].ap = 999;
+                    let mut spot = None;
+                    let mut y = miny + 4.0;
+                    'f: while y < maxy { let mut x = minx + 4.0; while x < maxx {
+                        if bw.compute_path(ai, x, y).is_some() { spot = Some((x, y)); break 'f; }
+                        x += 8.0; } y += 8.0; }
+                    match spot {
+                        Some((x, y)) => { bw.units[ai].x = x; bw.units[ai].y = y; how = format!("{} + walked into zone at ({:.0},{:.0})", how, x, y); }
+                        None => { how = format!("{} + NO reachable walkable cell in zone", how); }
+                    }
+                }
+                bw.evaluate_triggers(&db);
+                let ok = bw.outcome == BattleOutcome::Victory(Faction::Allies);
+                println!("WINTEST SP{:2} {} :: {} -> {}", mi + 1, if ok { "OK  " } else { "FAIL" }, how, t.condition.lines().collect::<Vec<_>>().join(" "));
+                assert!(ok, "SP{} win trigger not achievable: {} ({})", mi + 1, t.condition, how);
             }
         }
     }

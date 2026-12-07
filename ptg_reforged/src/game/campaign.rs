@@ -260,7 +260,10 @@ impl CampaignSave {
         for idx in 0..self.roster.len() {
             if !self.roster[idx].alive {
                 let keep_branch = self.roster[idx].branch.clone();
-                let rec = make_recruit(idx, keep_branch, &used_faces, &mut self.recruit_counter);
+                let mut rec = make_recruit(idx, keep_branch, &used_faces, &mut self.recruit_counter);
+                // Only the starting squad leader begins as a Sergeant; KIA replacements are fresh privates.
+                rec.rank = 0;
+                rec.xp = 0;
                 used_faces.push(rec.face_tc.clone());
                 self.roster[idx] = rec;
             }

@@ -2148,7 +2148,8 @@ pub fn render_battlefield(
         }
     }
 
-    if let Some((px, py, txt, bg)) = cursor_pill {
+    // Dev: `PTG_DBG_NO_HOVER=1` hides the hover tooltip (clean recordings).
+    if let Some((px, py, txt, bg)) = cursor_pill.filter(|_| !dbg_env("PTG_DBG_NO_HOVER")) {
         draw_cursor_pill(assets, px, py, &txt, bg);
     }
     let fnt = assets.font_bold.as_ref().or(assets.font_regular.as_ref());

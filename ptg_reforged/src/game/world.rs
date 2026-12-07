@@ -1536,7 +1536,8 @@ impl BattleWorld {
                 map_instance_id: inst_id,
                 spawn_tag: 0, // Assigned only when a tagged crew mounts so type IDs never collide with NPC tags!
                 roster_idx: None,
-                is_ai_controlled: vfac != player_faction,
+                // Hot-seat: both sides are human, so no vehicle starts AI-controlled.
+                is_ai_controlled: vfac != player_faction && mode != GameMode::Hotseat2P,
                 name: vname.into(),
                 branch: wcat.into(),
                 nation: if vfac == Faction::Allies {
