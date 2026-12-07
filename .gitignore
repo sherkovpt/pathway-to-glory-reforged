@@ -1,0 +1,22 @@
+# Allow-list: this folder also holds the original (copyrighted) game data, generated HD
+# textures, saves and local backups. Only the files listed below are ever tracked.
+/*
+!/.gitignore
+!/README.md
+!/LICENSE
+!/docs/
+!/ptg_reforged/
+!/tools/
+
+/ptg_reforged/*
+!/ptg_reforged/src/
+!/ptg_reforged/Cargo.toml
+!/ptg_reforged/Cargo.lock
+
+/tools/*
+!/tools/export_hd_assets.py
+
+*.pak
+*.json
+*.exe
+__pycache__/
