@@ -1,6 +1,6 @@
 <div align="center">
 
-# Pathway to Glory: Reforged
+<img src="docs/logo.svg" alt="Pathway to Glory: Reforged" width="820">
 
 **A native HD reimplementation of the classic 2004 Nokia N-Gage turn-based WWII tactics game, written from scratch in Rust.**
 
@@ -179,4 +179,4 @@ The full campaign and all skirmish maps are playable from start to finish. The g
 
 *Pathway to Glory* and all of its content (art, audio, levels, text and trademarks) are the property of their respective owners (RedLynx / Nokia). This is an independent, non-commercial fan project. It is **not affiliated with or endorsed by** them, it ships **no original game assets**, and it requires a legally obtained copy of the original game to run. Screenshots are shown for identification and illustration only.
 
-The engine source code in this repository is released under the [MIT License](LICENSE).
+The engine source code in this repository is released under the [MIT License](LICENSE). The project logo (`docs/logo*.svg`) is original artwork made for Reforged; its lettering uses [Black Ops One](https://fonts.google.com/specimen/Black+Ops+One) (SIL Open Font License 1.1).
