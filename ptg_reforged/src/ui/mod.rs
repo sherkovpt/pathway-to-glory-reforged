@@ -2161,6 +2161,7 @@ pub fn draw_skirmish_screen(
     selected_map: &mut usize,
     hotseat: &mut bool,
     player_faction: &mut Faction,
+    briefing_scroll: &mut usize,
 ) -> MenuAction {
     set_default_camera();
     gl_use_default_material();
@@ -2185,12 +2186,16 @@ pub fn draw_skirmish_screen(
 
     let gx = pad;
     let gy = 94.0;
-    let gw = sw - pad * 2.0;
+    let full_w = sw - pad * 2.0;
     let gh = sh - gy - 108.0;
+    // Map grid on the left, original briefing of the selected map on the right.
+    let brief_w = (full_w * 0.36).clamp(300.0, 560.0);
+    let gw = full_w - brief_w - 14.0;
     draw_panel(gx, gy, gw, gh);
+    draw_skirmish_briefing(pak, db, assets, *selected_map, gx + gw + 14.0, gy, brief_w, gh, briefing_scroll);
 
-    let cols = 4;
-    let rows = 3;
+    let cols = 3;
+    let rows = 4;
     let gap_x = 14.0;
     let gap_y = 12.0;
     let cw = (gw - 36.0 - gap_x * (cols as f32 - 1.0)) / cols as f32;
@@ -2268,8 +2273,9 @@ pub fn draw_skirmish_screen(
         } else if hov {
             draw_rectangle_lines(x - 1.0, y - 1.0, cw + 2.0, ch + 2.0, 1.5, Color::new(0.95, 0.80, 0.36, 0.7));
         }
-        if hov && is_mouse_button_pressed(MouseButton::Left) {
+        if hov && is_mouse_button_pressed(MouseButton::Left) && *selected_map != idx {
             *selected_map = idx;
+            *briefing_scroll = 0;
         }
     }
 
@@ -2331,6 +2337,52 @@ pub fn draw_skirmish_screen(
     }
 
     act
+}
+
+/// Right-hand briefing panel of the skirmish screen: the original briefing map and text
+/// (`images/level_maps/mp<N>_briefing.tc`, `data/textfile/briefing/mp_level<N>_textscreen_*.txt`).
+#[allow(clippy::too_many_arguments)]
+fn draw_skirmish_briefing(
+    pak: &PakArchive,
+    db: &GameDatabase,
+    assets: &mut RenderAssets,
+    idx: usize,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    scroll: &mut usize,
+) {
+    draw_panel(x, y, w, h);
+    let Some(mp) = db.mp_maps.get(idx) else {
+        return;
+    };
+    let inner_x = x + 16.0;
+    let inner_w = w - 32.0;
+    draw_text_fit(assets, &mp.name, inner_x, y + 30.0, inner_w, 20, 13, true, COL_GOLD);
+    draw_rectangle(inner_x, y + 40.0, inner_w, 1.0, COL_BORDER);
+    let mut ty = y + 50.0;
+    if let Some(tex) = assets.get_ui_hd(pak, &mp.briefing_map_tc) {
+        let aspect = tex.width() / tex.height().max(1.0);
+        let max_h = (h * 0.42).min(inner_w / aspect.max(0.1));
+        let (mw, mh) = (max_h * aspect, max_h);
+        let mx = inner_x + (inner_w - mw) * 0.5;
+        draw_rectangle(mx - 3.0, ty - 3.0, mw + 6.0, mh + 6.0, Color::new(0.02, 0.02, 0.015, 1.0));
+        draw_texture_cover(&tex, mx, ty, mw, mh, WHITE);
+        draw_rectangle_lines(mx - 3.0, ty - 3.0, mw + 6.0, mh + 6.0, 1.5, COL_BORDER);
+        ty += mh + 14.0;
+    }
+    let (mx, my) = mouse_position();
+    if mx >= x && mx <= x + w && my >= y && my <= y + h {
+        let (_, wy) = mouse_wheel();
+        if wy < -0.1 {
+            *scroll = scroll.saturating_add(2);
+        } else if wy > 0.1 {
+            *scroll = scroll.saturating_sub(2);
+        }
+    }
+    let max_scroll = draw_wrapped_text_clipped(assets, &mp.briefing, inner_x, ty, inner_w, (y + h - 14.0 - ty).max(20.0), 15, *scroll, COL_TEXT);
+    *scroll = (*scroll).min(max_scroll);
 }
 
 pub enum HudAction {

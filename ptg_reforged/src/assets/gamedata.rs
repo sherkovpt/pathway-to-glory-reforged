@@ -136,8 +136,12 @@ pub struct CampaignMissionDef {
 #[derive(Clone, Debug)]
 pub struct SkirmishMapDef {
     pub level_file: String,
+    /// Original localized map name (header of `mp_level<N>_textscreen_allies.txt`).
     pub name: String,
     pub icon_tc: String,
+    /// Original localized briefing: reserve interval, situation and historical background.
+    pub briefing: String,
+    pub briefing_map_tc: String,
 }
 
 #[derive(Clone, Debug)]
@@ -590,6 +594,32 @@ fn load_sp_missions(pak: &PakArchive, strings: &HashMap<String, String>) -> Vec<
     sp_missions
 }
 
+/// Fills each skirmish map's name and briefing from the original briefing screen
+/// (`<header id>`, `<text id>` situation, the two campaign-branch `<tag>` texts, `<text id>` history).
+/// The branch texts belong to the original multiplayer campaign and are left out.
+fn apply_mp_texts(pak: &PakArchive, strings: &HashMap<String, String>, maps: &mut [SkirmishMapDef]) {
+    for (i, m) in maps.iter_mut().enumerate() {
+        let Some(t) = pak.read_text(&format!("data/textfile/briefing/mp_level{}_textscreen_allies.txt", i + 1)) else {
+            continue;
+        };
+        let ids: Vec<&str> = t
+            .split(|c: char| c.is_whitespace() || c == '<' || c == '>')
+            .filter(|tok| tok.starts_with("id_"))
+            .collect();
+        let get = |k: Option<&&str>| k.and_then(|k| strings.get(*k)).map(|v| v.replace("\\n", "\n").replace('\r', ""));
+        if let Some(name) = get(ids.first()).filter(|n| !n.trim().is_empty()) {
+            m.name = name.trim().to_string();
+        }
+        let parts: Vec<String> = [get(ids.get(1)), if ids.len() > 2 { get(ids.last()) } else { None }]
+            .into_iter()
+            .flatten()
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .collect();
+        m.briefing = parts.join("\n\n");
+    }
+}
+
 fn load_bootcamp_tips(pak: &PakArchive, strings: &HashMap<String, String>) -> Vec<(String, String)> {
     let mut bootcamp_tips = Vec::new();
     for idx in 0..18 {
@@ -659,6 +689,7 @@ impl GameDatabase {
         self.sp_missions = load_sp_missions(pak, &self.strings);
         self.bootcamp_tips = load_bootcamp_tips(pak, &self.strings);
         self.loadscreen_quotes = load_quotes(pak, &self.strings);
+        apply_mp_texts(pak, &self.strings, &mut self.mp_maps);
     }
 
     /// Looks up an official translated UI string from `data.pak` (with clean fallback to `key`).
@@ -822,12 +853,17 @@ impl GameDatabase {
         ];
         let mp_maps = mp_defs
             .into_iter()
-            .map(|(f, n, ic)| SkirmishMapDef {
+            .enumerate()
+            .map(|(i, (f, n, ic))| SkirmishMapDef {
                 level_file: f.into(),
                 name: n.into(),
                 icon_tc: ic.into(),
+                briefing: String::new(),
+                briefing_map_tc: format!("images/level_maps/mp{}_briefing.tc", i + 1),
             })
-            .collect();
+            .collect::<Vec<_>>();
+        let mut mp_maps = mp_maps;
+        apply_mp_texts(pak, &strings, &mut mp_maps);
 
         // Load authentic soldier name pools from soldierpool/
         let nation_specs = [

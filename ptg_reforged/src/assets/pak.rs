@@ -3,6 +3,45 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+/// Dev: with `PTG_PAK_LOG=<file>` every archive read is recorded (hash -> requested path, when known)
+/// and written out by [`dump_access_log`], to audit which original files the engine uses.
+fn access_log() -> Option<&'static Mutex<HashMap<u32, String>>> {
+    static LOG: OnceLock<Option<Mutex<HashMap<u32, String>>>> = OnceLock::new();
+    LOG.get_or_init(|| std::env::var_os("PTG_PAK_LOG").map(|_| Mutex::new(HashMap::new()))).as_ref()
+}
+
+fn note_access(hash: u32, path: Option<&str>) {
+    if let Some(log) = access_log() {
+        if let Ok(mut m) = log.lock() {
+            let e = m.entry(hash).or_default();
+            if e.is_empty() {
+                if let Some(p) = path {
+                    *e = p.to_string();
+                }
+            }
+        }
+    }
+}
+
+/// Appends the recorded accesses (`hash<TAB>path`) to the `PTG_PAK_LOG` file.
+pub fn dump_access_log() {
+    let (Some(log), Some(file)) = (access_log(), std::env::var_os("PTG_PAK_LOG")) else {
+        return;
+    };
+    if let Ok(m) = log.lock() {
+        let mut out = String::new();
+        for (h, p) in m.iter() {
+            out.push_str(&format!("{:08x}	{}
+", h, p));
+        }
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
+            let _ = f.write_all(out.as_bytes());
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct PakEntry {
@@ -116,6 +155,7 @@ impl PakArchive {
 
     pub fn read_index(&self, idx: usize) -> Option<Vec<u8>> {
         let e = self.entries.get(idx)?;
+        note_access(e.hash, None);
         let mut f = File::open(&self.path).ok()?;
         f.seek(SeekFrom::Start(e.offset as u64)).ok()?;
         let mut raw = vec![0u8; e.compressed_size as usize];
@@ -133,6 +173,7 @@ impl PakArchive {
     pub fn read_path(&self, path: &str) -> Option<Vec<u8>> {
         let h = pak_hash(path);
         let &idx = self.hash_to_idx.get(&h)?;
+        note_access(h, Some(path));
         self.read_index(idx)
     }
 

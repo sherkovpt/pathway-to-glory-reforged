@@ -114,6 +114,7 @@ async fn main() {
         .min(db.sp_missions.len().saturating_sub(1));
     let mut briefing_scroll: usize = 0;
     let mut selected_skirmish: usize = 0;
+    let mut skirmish_brief_scroll: usize = 0;
     let mut skirmish_hotseat = false;
     let mut skirmish_faction = Faction::Allies;
     let mut is_fullscreen = true;
@@ -406,6 +407,7 @@ async fn main() {
                     &mut selected_skirmish,
                     &mut skirmish_hotseat,
                     &mut skirmish_faction,
+                    &mut skirmish_brief_scroll,
                 );
                 if shot_start_skirmish {
                     shot_start_skirmish = false;
@@ -1326,6 +1328,7 @@ async fn main() {
         }
 
         if quit_requested {
+            assets::pak::dump_access_log();
             break;
         }
 
@@ -1423,6 +1426,7 @@ async fn main() {
                 410
             };
             if shot_frame > last {
+                assets::pak::dump_access_log();
                 break;
             }
         }
@@ -3617,6 +3621,74 @@ mod audit_fix_tests {
                 assert!(ok, "SP{} win trigger not achievable: {} ({})", mi + 1, t.condition, how);
             }
         }
+    }
+
+    /// Dev audit: with `PTG_PAK_LOG=<file>`, requests every original file the engine knows how to use
+    /// (all languages, 26 maps, every sprite animation frame, terrain textures, voices, effects,
+    /// announcer, music, slideshows, briefing maps) and appends the accessed entries to the log.
+    #[test]
+    #[ignore]
+    fn pak_census_request_everything() {
+        use super::audio::resolve_voice_variants;
+        use super::assets::eob::EobObject;
+        use super::assets::gamedata::GameLanguage;
+        use super::game::campaign::CampaignSave;
+        use super::game::world::GameMode;
+        use super::render::slideshow::SlideshowPlayer;
+        let pak = PakArchive::locate_and_open().unwrap();
+        let mut db = GameDatabase::load(&pak);
+        for lang in [GameLanguage::English, GameLanguage::Portuguese, GameLanguage::Spanish, GameLanguage::French, GameLanguage::German, GameLanguage::Italian] {
+            db.set_language(&pak, lang);
+        }
+        db.set_language(&pak, GameLanguage::English);
+        let save = CampaignSave::load_or_create(&db);
+        let mut assets = RenderAssets::new_headless();
+        let mut eobs: std::collections::BTreeSet<String> = Default::default();
+        let mut maps: Vec<(String, GameMode, usize)> = Vec::new();
+        for (mi, m) in db.sp_missions.iter().enumerate() { maps.push((m.level_file.clone(), GameMode::Campaign(mi), m.soldier_count)); }
+        for m in &db.mp_maps { maps.push((m.level_file.clone(), GameMode::SkirmishAi, 6)); }
+        for (file, mode, n) in &maps {
+            let raw = pak.read_path(&format!("levels/{}", file)).unwrap();
+            let lvl = TeeLevel::parse(file, &raw).unwrap();
+            for t in &lvl.textures { let _ = pak.read_path(t); }
+            let bw = BattleWorld::load(lvl, *mode, Faction::Allies, &save.roster, *n, &pak, &db, &mut assets);
+            for u in &bw.units { eobs.insert(u.eob_path.clone()); if let Some(t) = &u.turret_eob_path { eobs.insert(t.clone()); } }
+            for p in &bw.props { eobs.insert(p.eob_path.clone()); }
+        }
+        let mut frames = 0;
+        for e in &eobs {
+            if let Some(raw) = pak.read_path(e) {
+                if let Some(obj) = EobObject::parse(&raw, e) {
+                    for a in &obj.anims {
+                        if let Some((tcp, _, _)) = obj.resolve_anim(&a.name) { if pak.read_path(&tcp).is_some() { frames += 1; } }
+                    }
+                }
+            }
+        }
+        // Audio
+        let mut voice_dirs: std::collections::BTreeSet<String> = ["American", "American1", "American2", "American3", "German", "Italian"].iter().map(|s| s.to_string()).collect();
+        for nat in &db.nations { voice_dirs.insert(nat.voice_dir.clone()); }
+        for vd in &voice_dirs { for k in ["move", "wmove", "wounded", "death"] { for v in resolve_voice_variants(&pak, vd, k) { let _ = pak.read_path(&v); } } }
+        for fx in ["aa_raid","artillery","bullet_flesh","bullet_ground","bullet_metal","bullet_miss","change_stance","change_weapon","exp_metal","invalid_action","medkit","menu_move","message_arrived","mission_failed","mission_start","mission_successful","radio_off1","radio_on","turn_start","menu_select","soldier_select","rifle","sniperrifle","submachinegun_auto","assaultrifle_auto","lightmachinegun","heavymachinegun","pistol","rocketlauncher_heavy","flame_thrower","grenade_throw","portablemortar","tank_gun","anti_tank","radio_on1","radio_on2","exp_charges","exp_grenade","exp_ground","jeep","move_crouch","move_ground","move_stand","tank","truck"] {
+            let _ = pak.read_path(&format!("sound/fx/{}.spc", fx));
+        }
+        for dir in ["AnnAmer", "AnnGer"] { for k in ["Mission_won","Mission_lost","Campaign_won","Campaign_lost","Rally_point_taken","Rally_point_lost","Reinforcements"] {
+            for suf in ["", "1", "2"] { let _ = pak.read_path(&format!("sound/{}/{}{}.spc", dir, k, suf)); }
+        } }
+        for m in ["Main_theme", "Main_theme_end", "Menace_low", "Multiplayer_Act_1"] { let _ = pak.read_path(&format!("sound/music/{}.spc", m)); }
+        // Slideshows and briefing maps
+        let mut shows = vec!["data/slideshow/ptg_intro.txt".to_string(), "data/slideshow/credits.txt".into(), "data/slideshow/sp_victory.txt".into()];
+        for i in 1..=14 { shows.push(format!("data/slideshow/sp_level{}.txt", i)); }
+        for sh in &shows {
+            if let Some(p) = SlideshowPlayer::load(&pak, sh) {
+                for sl in &p.slides { let _ = pak.read_path(&sl.image_path); }
+                for sm in &p.samples { let _ = pak.read_path(&sm.path); }
+            }
+        }
+        for m in &db.sp_missions { let _ = pak.read_path(&m.briefing_map_tc); }
+        for (tc, _) in db.ingame_levelmaps.values() { let _ = pak.read_path(tc); }
+        println!("CENSUS eobs {} frames {}", eobs.len(), frames);
+        super::assets::pak::dump_access_log();
     }
 
     #[test]
