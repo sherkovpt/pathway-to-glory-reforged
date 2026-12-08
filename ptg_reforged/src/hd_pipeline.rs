@@ -294,6 +294,16 @@ pub struct HdProgress {
     pub frames_done: usize,
     /// Frames written by this call.
     pub written: usize,
+    /// Real-ESRGAN work in padded source pixels (see [`frame_work`]), whole set and finished part.
+    /// Image sizes vary a lot, so this predicts the remaining time better than the frame count.
+    pub work_total: u64,
+    pub work_done: u64,
+}
+
+/// Approximate Real-ESRGAN cost of one frame: its source pixels plus the export padding.
+fn frame_work(path: &str, w: usize, h: usize) -> u64 {
+    let pad = if path.starts_with("textures/") { 12 } else { 6 };
+    ((w + pad * 2) * (h + pad * 2)) as u64
 }
 
 /// Counts the work and, unless `count_only`, upscales up to `opts.limit` files that are still missing.
@@ -312,6 +322,7 @@ pub fn run(pak: &PakArchive, db: &GameDatabase, opts: &HdOptions, count_only: bo
     // Decode & count.
     let mut decoded = Vec::new();
     let (mut frames_total, mut px_total, mut todo_frames, mut frames_done) = (0usize, 0usize, 0usize, 0usize);
+    let (mut work_total, mut work_done) = (0u64, 0u64);
     for p in &paths {
         let Some(tc) = pak.read_path(p).and_then(|r| TcImage::decode(&r)) else { continue };
         let nf = tc.frames.len();
@@ -320,9 +331,12 @@ pub fn run(pak: &PakArchive, db: &GameDatabase, opts: &HdOptions, count_only: bo
         }
         frames_total += nf;
         px_total += nf * tc.width as usize * tc.height as usize;
+        let work = nf as u64 * frame_work(p, tc.width as usize, tc.height as usize);
+        work_total += work;
         let done = (0..nf).all(|f| override_path(out_root, p, f).is_file());
         if done {
             frames_done += nf;
+            work_done += work;
         } else if decoded.len() < limit {
             todo_frames += nf;
             decoded.push((p.clone(), tc));
@@ -332,7 +346,7 @@ pub fn run(pak: &PakArchive, db: &GameDatabase, opts: &HdOptions, count_only: bo
         "HD pipeline: {} .tc files, {} frames, {:.1} Mpx source; this batch: {} files / {} frames",
         paths.len(), frames_total, px_total as f64 / 1e6, decoded.len(), todo_frames
     );
-    let mut progress = HdProgress { files_total: paths.len(), frames_total, frames_done, written: 0 };
+    let mut progress = HdProgress { files_total: paths.len(), frames_total, frames_done, written: 0, work_total, work_done };
     if count_only || decoded.is_empty() {
         return Ok(progress);
     }
@@ -505,6 +519,7 @@ pub fn run(pak: &PakArchive, db: &GameDatabase, opts: &HdOptions, count_only: bo
         }
         write_png(&override_path(out_root, &j.tc, j.frame), ow, oh, out);
         written += 1;
+        progress.work_done += frame_work(&j.tc, j.w, j.h);
     }
     let _ = std::fs::remove_dir_all(work);
     progress.frames_done += written;

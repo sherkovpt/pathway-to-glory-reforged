@@ -152,7 +152,7 @@ function New-Button($panel, [string]$text, [int]$x, [int]$w) {
 
 $s1 = New-Step 86  '1. Original game files' 'Your data.pak, a folder that contains it (e.g. an N-Gage card backup) or a .zip.'
 $s2 = New-Step 176 '2. Build the game' 'Compiles the engine from source with Rust (first build takes a few minutes).'
-$s3 = New-Step 266 '3. HD textures (optional)' 'Upscales textures and sprites 4x with Real-ESRGAN. Needs a Vulkan GPU; ~1 hour.'
+$s3 = New-Step 266 '3. HD textures (optional)' 'Real-ESRGAN 4x: ~15-30 min on mid-range GPUs, hours on integrated graphics.'
 $s4 = New-Step 356 '4. Play' 'Starts the game. Saves are kept in the game folder.'
 
 $btnPak    = New-Button $s1.Panel 'Choose file...'   520 100
@@ -242,11 +242,32 @@ function Read-TaskOutput {
     } finally { $fs.Dispose() }
 }
 
+function Format-Remaining([double]$seconds) {
+    if ($seconds -lt 60) { return 'less than a minute left' }
+    $min = [int][Math]::Ceiling($seconds / 60)
+    if ($min -lt 60) { return "about $min min left" }
+    $h = [int][Math]::Floor($min / 60); $m = $min - 60 * $h
+    if ($m -eq 0) { return "about $h h left" }
+    return "about $h h $m min left"
+}
+
+# HD generation status: "Generating: done / total images (pct%) - <time estimate>". The estimate is
+# recomputed after each batch from the Real-ESRGAN work done so far, and counts down in between.
+function Update-HdStatus {
+    if (-not $script:hdRunning -or -not $script:hdBase) { return }
+    $tail = 'estimating time left...'
+    if ($script:hdEtaEnd) {
+        $tail = Format-Remaining (($script:hdEtaEnd - (Get-Date)).TotalSeconds)
+    }
+    Set-Status $s3 ($script:hdBase + ' - ' + $tail) $C_WARN
+}
+
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 400
 $timer.Add_Tick({
     if (-not $script:task) { return }
     Read-TaskOutput
+    Update-HdStatus
     if ($script:task.HasExited) {
         Read-TaskOutput
         $code = $script:task.ExitCode
@@ -456,15 +477,30 @@ $btnHd.Add_Click({
     if (-not (Install-RealEsrgan)) { return }
     $script:hdRunning = $true
     $script:hdStart = Get-Date
+    $script:hdBase = $null
+    $script:hdEtaEnd = $null
+    $script:hdWork0 = $null
     $progress.Style = 'Blocks'; $progress.Value = 0
     $cmd = '"' + $GameExe + '" --generate-hd --realesrgan "' + $EsrDir + '" --out "' + $HdDir + '"'
     Start-Task 'Generating HD textures (can be stopped and resumed at any time)...' $GameDir $cmd {
         param($line)
-        if ($line -match '^PROGRESS (\d+) (\d+)$') {
+        if ($line -match '^PROGRESS (\d+) (\d+)(?: (\d+) (\d+))?$') {
             $done = [int]$Matches[1]; $total = [int]$Matches[2]
-            if ($total -gt 0) {
-                $progress.Value = [Math]::Min(100, [int](100 * $done / $total))
-                Set-Status $s3 ("Generating: $done / $total images (" + $progress.Value + "%)") $C_WARN
+            $workDone = [double]$done; $workTotal = [double]$total
+            if ($Matches[3]) { $workDone = [double]$Matches[3]; $workTotal = [double]$Matches[4] }
+            if ($total -gt 0 -and $workTotal -gt 0) {
+                $progress.Value = [Math]::Min(100, [int](100 * $workDone / $workTotal))
+                $script:hdBase = "Generating: $done / $total images (" + $progress.Value + '%)'
+                $now = Get-Date
+                if ($null -eq $script:hdWork0) {
+                    # First line: what was already done before this run (resume); time starts here.
+                    $script:hdWork0 = $workDone; $script:hdT0 = $now
+                } else {
+                    $elapsed = ($now - $script:hdT0).TotalSeconds
+                    $rate = ($workDone - $script:hdWork0) / [Math]::Max(1, $elapsed)
+                    if ($rate -gt 0) { $script:hdEtaEnd = $now.AddSeconds(($workTotal - $workDone) / $rate) }
+                }
+                Update-HdStatus
             }
             return $true
         }

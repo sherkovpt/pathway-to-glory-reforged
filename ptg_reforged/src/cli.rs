@@ -4,7 +4,8 @@
 //! PathwayToGloryReforged.exe --check-data <data.pak>
 //! PathwayToGloryReforged.exe --generate-hd --realesrgan <dir> [--out <dir>] [--work <dir>] [--batch <files>]
 //! ```
-//! Output is line based so the launcher can parse it: `PROGRESS <done> <total>`, `OK ...`, `ERROR ...`.
+//! Output is line based so the launcher can parse it: `PROGRESS <done> <total> <work done> <work total>`
+//! (images, then Real-ESRGAN work in padded source pixels, used for the time estimate), `OK ...`, `ERROR ...`.
 
 use crate::assets::gamedata::GameDatabase;
 use crate::assets::pak::PakArchive;
@@ -78,6 +79,10 @@ fn check_data(path: &str) -> i32 {
     0
 }
 
+fn progress_line(p: &hd_pipeline::HdProgress) -> String {
+    format!("PROGRESS {} {} {} {}", p.frames_done, p.frames_total, p.work_done, p.work_total)
+}
+
 /// Generates the HD overrides in batches, reporting progress after each one. Resumable.
 fn generate_hd(args: &[String]) -> i32 {
     let Some(esr) = arg_value(args, "--realesrgan") else {
@@ -104,7 +109,10 @@ fn generate_hd(args: &[String]) -> i32 {
             return 1;
         }
     };
-    say(&format!("PROGRESS {} {}", p.frames_done, p.frames_total));
+    say(&progress_line(&p));
+    // A small first batch gives the launcher a time estimate within a minute or two, even on slow GPUs.
+    let batch = opts.limit;
+    opts.limit = batch.min(20);
     while p.frames_done < p.frames_total {
         p = match hd_pipeline::run(&pak, &db, &opts, false) {
             Ok(p) => p,
@@ -113,7 +121,8 @@ fn generate_hd(args: &[String]) -> i32 {
                 return 1;
             }
         };
-        say(&format!("PROGRESS {} {}", p.frames_done, p.frames_total));
+        say(&progress_line(&p));
+        opts.limit = batch;
         if p.written == 0 {
             say("ERROR Real-ESRGAN produced no output for the remaining files");
             return 1;

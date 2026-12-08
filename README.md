@@ -115,7 +115,7 @@ The same launcher also works from a clone of this repository, where it builds th
 
 1. **Original game files.** Pick your `data.pak`, a folder that contains it (it searches for `system/apps/6r72/data.pak`) or a `.zip` backup. The file is checked and copied into the local `game/` folder.
 2. **Build the game** (source checkout only). Compiles the engine with Rust. If Rust is missing, the launcher offers to run the official installer (`rustup`).
-3. **HD textures (optional).** Downloads [Real-ESRGAN ncnn-vulkan](https://github.com/xinntao/Real-ESRGAN) (checksum-verified) and upscales every texture and sprite 4x from your own data. It takes about an hour, shows progress, and can be stopped and resumed at any time.
+3. **HD textures (optional).** Downloads [Real-ESRGAN ncnn-vulkan](https://github.com/xinntao/Real-ESRGAN) (checksum-verified) and upscales every texture and sprite 4x from your own data. It takes about 15–30 minutes on a mid-range or better GPU (several hours on integrated graphics), shows progress with an estimate of the time left, and can be stopped and resumed at any time.
 4. **Play.**
 
 Everything stays on your PC: the launcher never uploads anything, and the `game/` folder (game data, HD textures, saves) is excluded from git.
