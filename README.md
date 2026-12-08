@@ -104,12 +104,12 @@
 
 ### Quick start: download
 1. Download **`PathwayToGloryReforged-<version>-windows-x64.zip`** from the [latest release](https://github.com/sherkovpt/pathway-to-glory-reforged/releases/latest) and extract it anywhere.
-2. Double-click **`Launcher.bat`**, pick your original game files, optionally generate the HD textures, and press **Play**.
+2. Double-click **`Launcher.exe`**, pick your original game files, optionally generate the HD textures, and press **Play**.
 
 The release already contains the compiled game, so nothing else needs to be installed. It contains **no original game data**.
 
 ### The launcher
-The same launcher also works from a clone of this repository, where it builds the game from source. It walks you through four steps:
+The same launcher also works from a clone of this repository, where it builds the game from source: start it with `Launcher.bat` the first time (after the build, `Launcher.exe` appears next to it). It walks you through four steps:
 
 <p align="center"><img src="docs/screenshots/launcher.png" alt="Reforged launcher" width="640"></p>
 
@@ -168,10 +168,12 @@ ptg_reforged/src/
 ├── render/     2.5D battle renderer, HD shaders, slideshows
 ├── ui/         menus, HUD, debrief, shared "concrete & brass" skin
 ├── audio/      music, voices and effects
+├── bin/launcher.rs  Launcher.exe (opens the setup launcher without a console)
 ├── cli.rs      launcher modes (--check-data, --generate-hd)
 ├── hd_pipeline.rs  Real-ESRGAN HD texture generation
 └── main.rs     app loop, input and the test suite
-tools/launcher/ setup launcher (started by Launcher.bat)
+ptg_reforged/res/  app icon (embedded by build.rs)
+tools/launcher/ setup launcher (started by Launcher.exe / Launcher.bat)
 tools/          offline helpers (HD asset export)
 ```
 

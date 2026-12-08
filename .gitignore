@@ -13,6 +13,8 @@
 !/ptg_reforged/src/
 !/ptg_reforged/Cargo.toml
 !/ptg_reforged/Cargo.lock
+!/ptg_reforged/build.rs
+!/ptg_reforged/res/
 
 /tools/*
 !/tools/export_hd_assets.py

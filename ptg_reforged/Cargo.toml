@@ -2,10 +2,16 @@
 name = "ptg_reforged"
 version = "0.1.0"
 edition = "2021"
+default-run = "ptg_reforged"
+build = "build.rs"
 
 [[bin]]
 name = "ptg_reforged"
 path = "src/main.rs"
+
+[[bin]]
+name = "launcher"
+path = "src/bin/launcher.rs"
 
 [dependencies]
 macroquad = { version = "0.4", features = ["audio"] }

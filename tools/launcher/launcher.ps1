@@ -1,5 +1,5 @@
 # Pathway to Glory: Reforged - setup launcher (Windows PowerShell 5.1+, no extra modules).
-# Started by Launcher.bat in the repository root. Steps:
+# Started by Launcher.exe (or Launcher.bat in a fresh source checkout) in the root folder. Steps:
 #   1. pick the original game data (data.pak, a folder that contains it, or a .zip backup)
 #   2. build the game (installs Rust on request) into <repo>\game\
 #   3. optionally generate the HD textures with Real-ESRGAN (resumable)
@@ -11,6 +11,13 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.IO.Compression.FileSystem
+# When started from Launcher.bat, hide the PowerShell console so only the launcher window shows.
+Add-Type -Namespace PtgLauncher -Name Native -MemberDefinition @'
+[DllImport("kernel32.dll")] public static extern System.IntPtr GetConsoleWindow();
+[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr hWnd, int nCmdShow);
+'@
+$consoleWnd = [PtgLauncher.Native]::GetConsoleWindow()
+if ($consoleWnd -ne [System.IntPtr]::Zero) { [void][PtgLauncher.Native]::ShowWindow($consoleWnd, 0) }
 [System.Windows.Forms.Application]::EnableVisualStyles()
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
@@ -76,6 +83,11 @@ $C_ERR   = [System.Drawing.Color]::FromArgb(235, 110, 90)
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'Pathway to Glory: Reforged - Launcher'
+foreach ($iconSource in @($env:PTG_LAUNCHER_EXE, (Join-Path $Root 'Launcher.exe'), $GameExe)) {
+    if ($iconSource -and (Test-Path -LiteralPath $iconSource)) {
+        try { $form.Icon = [System.Drawing.Icon]::ExtractAssociatedIcon($iconSource); break } catch { }
+    }
+}
 $form.ClientSize = New-Object System.Drawing.Size(780, 640)
 $form.StartPosition = 'CenterScreen'
 $form.FormBorderStyle = 'FixedSingle'
@@ -393,7 +405,12 @@ $btnBuild.Add_Click({
         if ($code -eq 0 -and (Test-Path $built)) {
             New-Item -ItemType Directory -Force -Path $GameDir | Out-Null
             Copy-Item -LiteralPath $built -Destination $GameExe -Force
+            $builtLauncher = Join-Path $SrcDir 'target\release\launcher.exe'
+            if (Test-Path $builtLauncher) {
+                try { Copy-Item -LiteralPath $builtLauncher -Destination (Join-Path $Root 'Launcher.exe') -Force } catch { }
+            }
             Write-Log "Build finished: $GameExe"
+            Write-Log 'Next time you can open the launcher with Launcher.exe.'
             $pak = Get-PakPath
             if ($pak) { [void](Test-DataWithGame $pak) }
         } else {

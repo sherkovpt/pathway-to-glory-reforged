@@ -47,7 +47,12 @@ fn window_conf() -> macroquad::conf::Conf {
                 swap_interval: Some(1),
                 ..Default::default()
             },
-            ..Default::default()
+            // Same emblem as the exe icon (res/ptg.ico), for the title bar and taskbar.
+            icon: Some(miniquad::conf::Icon {
+                small: *include_bytes!("../res/icon_16.rgba"),
+                medium: *include_bytes!("../res/icon_32.rgba"),
+                big: *include_bytes!("../res/icon_64.rgba"),
+            }),
         },
         // Generous batch buffers prevent mid-frame vertex buffer splits & draw-call flicker
         draw_call_vertex_capacity: 65536,
