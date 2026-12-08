@@ -29,6 +29,8 @@ $EsrUrl    = 'https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/
 $EsrSha256 = 'ABC02804E17982A3BE33675E4D471E91EA374E65B70167ABC09E31ACB412802D'
 $RustupUrl = 'https://win.rustup.rs/x86_64'
 $LogFile   = Join-Path $env:TEMP 'ptg_reforged_launcher_task.log'
+# Release downloads ship a prebuilt game\PathwayToGloryReforged.exe and no source code.
+$HasSource = Test-Path (Join-Path $SrcDir 'Cargo.toml')
 
 # ---------------------------------------------------------------- helpers
 
@@ -150,6 +152,11 @@ $btnPlay   = New-Button $s4.Panel 'PLAY'             626 104
 $btnPlay.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
 $btnPlay.ForeColor = $C_GOLD
 $btnStop.Enabled = $false
+if (-not $HasSource) {
+    $btnBuild.Visible = $false
+    $s2.Panel.Controls[0].Text = '2. Game executable'
+    $s2.Panel.Controls[1].Text = 'The game comes already compiled in this download; nothing to build.'
+}
 
 $progress = New-Object System.Windows.Forms.ProgressBar
 $progress.Location = New-Object System.Drawing.Point(20, 448)
@@ -251,7 +258,10 @@ function Update-State {
         Set-Status $s1 'Not set up yet.' $C_WARN
     }
     $cargo = Get-CargoPath
-    if (Test-Path $GameExe) {
+    if (-not $HasSource) {
+        if (Test-Path $GameExe) { Set-Status $s2 'Included in this download (prebuilt).' $C_OK }
+        else { Set-Status $s2 'Missing game\PathwayToGloryReforged.exe - please download the release again.' $C_ERR }
+    } elseif (Test-Path $GameExe) {
         Set-Status $s2 ('Built: ' + (Get-Item $GameExe).LastWriteTime.ToString('yyyy-MM-dd HH:mm')) $C_OK
     } elseif ($cargo) {
         Set-Status $s2 'Not built yet. Rust is installed.' $C_WARN
@@ -267,7 +277,8 @@ function Update-State {
     if ((Test-Path $GameExe) -and (Get-PakPath)) {
         Set-Status $s4 'Ready.' $C_OK
     } else {
-        Set-Status $s4 'Complete steps 1 and 2 first.' $C_TEXT
+        if ($HasSource) { Set-Status $s4 'Complete steps 1 and 2 first.' $C_TEXT }
+        else { Set-Status $s4 'Complete step 1 first.' $C_TEXT }
     }
 }
 

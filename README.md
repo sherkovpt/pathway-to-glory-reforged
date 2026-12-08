@@ -15,6 +15,8 @@
 [![Tests](https://img.shields.io/badge/tests-26%20passing-2E7D32?style=flat-square)](#testing)
 [![Status](https://img.shields.io/badge/status-playable-2E7D32?style=flat-square)](#status)
 
+[![Download](https://img.shields.io/github/v/release/sherkovpt/pathway-to-glory-reforged?style=for-the-badge&label=download&color=C9A227)](https://github.com/sherkovpt/pathway-to-glory-reforged/releases/latest)
+
 <br>
 
 <img src="docs/screenshots/hero-harz-farm.jpg" alt="Harz: Sturmpanzer, squad deployed by the farm" width="100%">
@@ -100,13 +102,19 @@
 - Windows 10/11 with a GPU that supports OpenGL 3 (and Vulkan for the optional HD textures).
 - **Your own copy** of the original *Pathway to Glory* N-Gage game files (`data.pak`, or a backup of the game card that contains it).
 
-### Quick start: the launcher
-Download or clone this repository and double-click **`Launcher.bat`**. It walks you through four steps:
+### Quick start: download
+1. Download **`PathwayToGloryReforged-<version>-windows-x64.zip`** from the [latest release](https://github.com/sherkovpt/pathway-to-glory-reforged/releases/latest) and extract it anywhere.
+2. Double-click **`Launcher.bat`**, pick your original game files, optionally generate the HD textures, and press **Play**.
+
+The release already contains the compiled game, so nothing else needs to be installed. It contains **no original game data**.
+
+### The launcher
+The same launcher also works from a clone of this repository, where it builds the game from source. It walks you through four steps:
 
 <p align="center"><img src="docs/screenshots/launcher.png" alt="Reforged launcher" width="640"></p>
 
 1. **Original game files.** Pick your `data.pak`, a folder that contains it (it searches for `system/apps/6r72/data.pak`) or a `.zip` backup. The file is checked and copied into the local `game/` folder.
-2. **Build the game.** Compiles the engine with Rust. If Rust is missing, the launcher offers to run the official installer (`rustup`).
+2. **Build the game** (source checkout only). Compiles the engine with Rust. If Rust is missing, the launcher offers to run the official installer (`rustup`).
 3. **HD textures (optional).** Downloads [Real-ESRGAN ncnn-vulkan](https://github.com/xinntao/Real-ESRGAN) (checksum-verified) and upscales every texture and sprite 4x from your own data. It takes about an hour, shows progress, and can be stopped and resumed at any time.
 4. **Play.**
 
