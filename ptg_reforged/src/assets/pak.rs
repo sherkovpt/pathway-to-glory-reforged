@@ -33,8 +33,7 @@ pub fn dump_access_log() {
     if let Ok(m) = log.lock() {
         let mut out = String::new();
         for (h, p) in m.iter() {
-            out.push_str(&format!("{:08x}	{}
-", h, p));
+            out.push_str(&format!("{:08x}\t{}\n", h, p));
         }
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
@@ -123,6 +122,12 @@ impl PakArchive {
         f.read_exact(&mut hdr).map_err(|e| e.to_string())?;
         let _data_start = u32::from_le_bytes(hdr[0..4].try_into().unwrap());
         let count = u32::from_le_bytes(hdr[4..8].try_into().unwrap()) as usize;
+        // Reject files whose header cannot be a Pathway to Glory archive before allocating the table
+        // (a random file would otherwise ask for gigabytes).
+        let file_len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        if count == 0 || 8 + count as u64 * 17 > file_len {
+            return Err(format!("{} is not a Pathway to Glory data.pak", path_buf.display()));
+        }
 
         let mut table_buf = vec![0u8; count * 17];
         f.read_exact(&mut table_buf).map_err(|e| e.to_string())?;
@@ -136,6 +141,9 @@ impl PakArchive {
             let uncompressed_size = u32::from_le_bytes(b[8..12].try_into().unwrap());
             let flags = b[12];
             let offset = u32::from_le_bytes(b[13..17].try_into().unwrap());
+            if offset as u64 + compressed_size as u64 > file_len {
+                return Err(format!("{} is damaged or not a Pathway to Glory data.pak", path_buf.display()));
+            }
             entries.push(PakEntry {
                 hash,
                 compressed_size,

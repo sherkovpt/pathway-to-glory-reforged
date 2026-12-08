@@ -4,6 +4,7 @@
 !/.gitignore
 !/README.md
 !/LICENSE
+!/Launcher.bat
 !/docs/
 !/ptg_reforged/
 !/tools/
@@ -15,6 +16,7 @@
 
 /tools/*
 !/tools/export_hd_assets.py
+!/tools/launcher/
 
 *.pak
 *.json

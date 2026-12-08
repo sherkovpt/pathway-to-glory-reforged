@@ -4,8 +4,8 @@
 
 mod assets;
 mod audio;
+mod cli;
 mod game;
-#[cfg(test)]
 mod hd_pipeline;
 mod render;
 mod ui;
@@ -73,8 +73,15 @@ enum SlideshowNext {
     ToCredits,
 }
 
-#[macroquad::main(window_conf)]
-async fn main() {
+fn main() {
+    // Launcher modes (`--check-data`, `--generate-hd`) run without opening the game window.
+    if let Some(code) = cli::run_from_args() {
+        std::process::exit(code);
+    }
+    macroquad::Window::from_config(window_conf(), game_main());
+}
+
+async fn game_main() {
     let pak = match PakArchive::locate_and_open() {
         Ok(p) => p,
         Err(e) => {

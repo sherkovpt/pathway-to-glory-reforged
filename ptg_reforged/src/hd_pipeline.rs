@@ -1,4 +1,5 @@
-//! Offline HD texture pipeline (dev tool, run as an ignored test):
+//! Offline HD texture pipeline. Run by the launcher through `PathwayToGloryReforged.exe --generate-hd`
+//! (see `cli.rs`), or as an ignored dev test:
 //!
 //! 1. collects every terrain texture, map-object sprite, vehicle and soldier sprite used by the 26 levels;
 //! 2. exports each `.tc` frame as a padded PNG (wrap-padded for tiling terrain, colour-bled for
@@ -243,31 +244,65 @@ fn write_png(path: &Path, w: usize, h: usize, rgba: Vec<u8>) {
     Image { bytes: flipped, width: w as u16, height: h as u16 }.export_png(&path.to_string_lossy());
 }
 
-#[test]
-#[ignore]
-fn hd_pipeline() {
-    let pak = PakArchive::locate_and_open().expect("data.pak");
-    let db = GameDatabase::load(&pak);
-    let mode = std::env::var("PTG_HD_MODE").unwrap_or_else(|_| "count".into());
-    let filters: Vec<String> = std::env::var("PTG_HD_FILTER")
-        .ok()
-        .map(|s| s.split(',').map(|t| t.trim().to_ascii_lowercase()).filter(|t| !t.is_empty()).collect())
-        .unwrap_or_default();
-    let excludes: Vec<String> = std::env::var("PTG_HD_EXCLUDE")
-        .ok()
-        .map(|s| s.split(',').map(|t| t.trim().to_ascii_lowercase()).filter(|t| !t.is_empty()).collect())
-        .unwrap_or_default();
-    let limit: usize = std::env::var("PTG_HD_LIMIT").ok().and_then(|s| s.parse().ok()).unwrap_or(usize::MAX);
-    let out_root = PathBuf::from(std::env::var("PTG_HD_OUT").unwrap_or_else(|_| "../assets_hd/overrides".into()));
-    let model = std::env::var("PTG_HD_MODEL").unwrap_or_else(|_| "realesrgan-x4plus".into());
-    let env_f = |k: &str, d: f32| std::env::var(k).ok().and_then(|s| s.parse().ok()).unwrap_or(d);
-    // Share of the Real-ESRGAN result (rest = bicubic original).
-    let terrain_mix = env_f("PTG_HD_TERRAIN_MIX", 0.3); // minimum ESRGAN share for terrain
-    let sprite_mix = env_f("PTG_HD_SPRITE_MIX", 0.85);
-    let soldier_detail = env_f("PTG_HD_SOLDIER_DETAIL", 0.6);
-    let soldier_clamp = env_f("PTG_HD_SOLDIER_CLAMP", 16.0);
+/// Settings for one HD generation run.
+pub struct HdOptions {
+    /// Folder holding `realesrgan-ncnn-vulkan.exe` and its `models/`.
+    pub realesrgan_dir: PathBuf,
+    /// Output root (`assets_hd/overrides`).
+    pub out_root: PathBuf,
+    /// Scratch folder (wiped at the start of every batch).
+    pub work: PathBuf,
+    pub model: String,
+    pub filters: Vec<String>,
+    pub excludes: Vec<String>,
+    /// Max `.tc` files still to do in this batch.
+    pub limit: usize,
+    pub list: bool,
+    pub verbose: bool,
+    pub terrain_mix: f32,
+    pub sprite_mix: f32,
+    pub soldier_detail: f32,
+    pub soldier_clamp: f32,
+}
 
-    let mut paths: Vec<String> = collect_tc_paths(&pak, &db)
+impl HdOptions {
+    pub fn new(realesrgan_dir: PathBuf, out_root: PathBuf, work: PathBuf) -> Self {
+        Self {
+            realesrgan_dir,
+            out_root,
+            work,
+            model: "realesrgan-x4plus".into(),
+            filters: Vec::new(),
+            excludes: Vec::new(),
+            limit: usize::MAX,
+            list: false,
+            verbose: false,
+            // Share of the Real-ESRGAN result (rest = bicubic original).
+            terrain_mix: 0.3, // minimum ESRGAN share for terrain
+            sprite_mix: 0.85,
+            soldier_detail: 0.6,
+            soldier_clamp: 16.0,
+        }
+    }
+}
+
+/// Progress of the whole set (not just one batch).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HdProgress {
+    pub files_total: usize,
+    pub frames_total: usize,
+    pub frames_done: usize,
+    /// Frames written by this call.
+    pub written: usize,
+}
+
+/// Counts the work and, unless `count_only`, upscales up to `opts.limit` files that are still missing.
+/// Already-generated overrides are skipped, so calling this repeatedly processes everything in batches.
+pub fn run(pak: &PakArchive, db: &GameDatabase, opts: &HdOptions, count_only: bool) -> Result<HdProgress, String> {
+    let (filters, excludes, limit, out_root, model) = (&opts.filters, &opts.excludes, opts.limit, &opts.out_root, &opts.model);
+    let (terrain_mix, sprite_mix, soldier_detail, soldier_clamp) = (opts.terrain_mix, opts.sprite_mix, opts.soldier_detail, opts.soldier_clamp);
+
+    let mut paths: Vec<String> = collect_tc_paths(pak, db)
         .into_iter()
         .filter(|p| filters.is_empty() || filters.iter().any(|f| p.to_ascii_lowercase().contains(f)))
         .filter(|p| !excludes.iter().any(|f| p.to_ascii_lowercase().contains(f)))
@@ -276,17 +311,19 @@ fn hd_pipeline() {
 
     // Decode & count.
     let mut decoded = Vec::new();
-    let (mut frames_total, mut px_total, mut todo_frames) = (0usize, 0usize, 0usize);
+    let (mut frames_total, mut px_total, mut todo_frames, mut frames_done) = (0usize, 0usize, 0usize, 0usize);
     for p in &paths {
         let Some(tc) = pak.read_path(p).and_then(|r| TcImage::decode(&r)) else { continue };
         let nf = tc.frames.len();
-        if std::env::var("PTG_HD_LIST").is_ok() {
+        if opts.list {
             println!("  {} {}x{} x{}", p, tc.width, tc.height, nf);
         }
         frames_total += nf;
         px_total += nf * tc.width as usize * tc.height as usize;
-        let done = (0..nf).all(|f| override_path(&out_root, p, f).is_file());
-        if !done && decoded.len() < limit {
+        let done = (0..nf).all(|f| override_path(out_root, p, f).is_file());
+        if done {
+            frames_done += nf;
+        } else if decoded.len() < limit {
             todo_frames += nf;
             decoded.push((p.clone(), tc));
         }
@@ -295,15 +332,16 @@ fn hd_pipeline() {
         "HD pipeline: {} .tc files, {} frames, {:.1} Mpx source; this batch: {} files / {} frames",
         paths.len(), frames_total, px_total as f64 / 1e6, decoded.len(), todo_frames
     );
-    if mode != "run" || decoded.is_empty() {
-        return;
+    let mut progress = HdProgress { files_total: paths.len(), frames_total, frames_done, written: 0 };
+    if count_only || decoded.is_empty() {
+        return Ok(progress);
     }
 
-    let work = PathBuf::from(std::env::var("PTG_HD_WORK").expect("set PTG_HD_WORK to a scratch dir"));
+    let work = &opts.work;
     let (dir_in, dir_out) = (work.join("in"), work.join("out"));
-    let _ = std::fs::remove_dir_all(&work);
-    std::fs::create_dir_all(&dir_in).unwrap();
-    std::fs::create_dir_all(&dir_out).unwrap();
+    let _ = std::fs::remove_dir_all(work);
+    std::fs::create_dir_all(&dir_in).map_err(|e| format!("cannot create {}: {e}", dir_in.display()))?;
+    std::fs::create_dir_all(&dir_out).map_err(|e| format!("cannot create {}: {e}", dir_out.display()))?;
 
     // Export padded RGB inputs.
     let mut jobs = Vec::new();
@@ -343,17 +381,28 @@ fn hd_pipeline() {
     }
     println!("exported {} frames, running Real-ESRGAN ({})...", jobs.len(), model);
 
-    let exe = PathBuf::from("../tools/realesrgan/realesrgan-ncnn-vulkan.exe");
-    let status = Command::new(&exe)
-        .current_dir("../tools/realesrgan")
+    let exe = opts.realesrgan_dir.join("realesrgan-ncnn-vulkan.exe");
+    if !exe.is_file() {
+        return Err(format!("Real-ESRGAN not found: {}", exe.display()));
+    }
+    let output = Command::new(&exe)
+        .current_dir(&opts.realesrgan_dir)
         .arg("-i").arg(&dir_in)
         .arg("-o").arg(&dir_out)
-        .arg("-n").arg(&model)
+        .arg("-n").arg(model)
         .arg("-s").arg("4")
         .arg("-f").arg("png")
-        .status()
-        .expect("run realesrgan");
-    assert!(status.success(), "Real-ESRGAN failed");
+        .output()
+        .map_err(|e| format!("cannot run Real-ESRGAN: {e}"))?;
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        let tail: Vec<&str> = err.lines().rev().take(6).collect();
+        return Err(format!(
+            "Real-ESRGAN failed ({}). A GPU with Vulkan support is required. {}",
+            output.status,
+            tail.into_iter().rev().collect::<Vec<_>>().join(" | ")
+        ));
+    }
 
     // Recombine.
     let mut written = 0;
@@ -400,7 +449,7 @@ fn hd_pipeline() {
         } else {
             sprite_mix
         };
-        if std::env::var("PTG_HD_VERBOSE").is_ok() {
+        if opts.verbose {
             println!("  {} f{} mix={:.2}", j.tc, j.frame, k);
         }
         let bic: Vec<Vec<f32>> = (0..3).map(|c| upscale_channel(&j.rgba, j.w, j.h, 4, c, j.tiling)).collect();
@@ -454,8 +503,47 @@ fn hd_pipeline() {
                 out[d + 3] = alpha_up.as_ref().map(|a| a[y * ow + x]).unwrap_or(255);
             }
         }
-        write_png(&override_path(&out_root, &j.tc, j.frame), ow, oh, out);
+        write_png(&override_path(out_root, &j.tc, j.frame), ow, oh, out);
         written += 1;
     }
-    println!("wrote {} HD frames to {}", written, out_root.display());
+    let _ = std::fs::remove_dir_all(work);
+    progress.frames_done += written;
+    progress.written = written;
+    Ok(progress)
+}
+
+/// Dev entry point (environment-driven, see the module docs).
+#[cfg(test)]
+#[test]
+#[ignore]
+fn hd_pipeline() {
+    let pak = PakArchive::locate_and_open().expect("data.pak");
+    let db = GameDatabase::load(&pak);
+    let env_list = |k: &str| -> Vec<String> {
+        std::env::var(k)
+            .ok()
+            .map(|s| s.split(',').map(|t| t.trim().to_ascii_lowercase()).filter(|t| !t.is_empty()).collect())
+            .unwrap_or_default()
+    };
+    let env_f = |k: &str, d: f32| std::env::var(k).ok().and_then(|s| s.parse().ok()).unwrap_or(d);
+    let mut opts = HdOptions::new(
+        PathBuf::from("../tools/realesrgan"),
+        PathBuf::from(std::env::var("PTG_HD_OUT").unwrap_or_else(|_| "../assets_hd/overrides".into())),
+        PathBuf::from(std::env::var("PTG_HD_WORK").unwrap_or_else(|_| std::env::temp_dir().join("ptg_hd_work").to_string_lossy().into_owned())),
+    );
+    if let Ok(m) = std::env::var("PTG_HD_MODEL") {
+        opts.model = m;
+    }
+    opts.filters = env_list("PTG_HD_FILTER");
+    opts.excludes = env_list("PTG_HD_EXCLUDE");
+    opts.limit = std::env::var("PTG_HD_LIMIT").ok().and_then(|s| s.parse().ok()).unwrap_or(usize::MAX);
+    opts.list = std::env::var("PTG_HD_LIST").is_ok();
+    opts.verbose = std::env::var("PTG_HD_VERBOSE").is_ok();
+    opts.terrain_mix = env_f("PTG_HD_TERRAIN_MIX", opts.terrain_mix);
+    opts.sprite_mix = env_f("PTG_HD_SPRITE_MIX", opts.sprite_mix);
+    opts.soldier_detail = env_f("PTG_HD_SOLDIER_DETAIL", opts.soldier_detail);
+    opts.soldier_clamp = env_f("PTG_HD_SOLDIER_CLAMP", opts.soldier_clamp);
+    let count_only = std::env::var("PTG_HD_MODE").map(|m| m != "run").unwrap_or(true);
+    let p = run(&pak, &db, &opts, count_only).expect("HD pipeline");
+    println!("wrote {} HD frames; {}/{} frames done", p.written, p.frames_done, p.frames_total);
 }

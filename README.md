@@ -97,12 +97,29 @@
 ## Getting started
 
 ### Requirements
-- Windows 10/11 with a GPU that supports OpenGL 3.
-- [Rust](https://rustup.rs/), stable toolchain (MSVC).
-- **Your own copy** of the original *Pathway to Glory* N-Gage game files.
+- Windows 10/11 with a GPU that supports OpenGL 3 (and Vulkan for the optional HD textures).
+- **Your own copy** of the original *Pathway to Glory* N-Gage game files (`data.pak`, or a backup of the game card that contains it).
 
-### Game data
-Reforged looks for the original archive at `system/apps/6r72/data.pak`, either next to the executable or up to three folders above it:
+### Quick start: the launcher
+Download or clone this repository and double-click **`Launcher.bat`**. It walks you through four steps:
+
+<p align="center"><img src="docs/screenshots/launcher.png" alt="Reforged launcher" width="640"></p>
+
+1. **Original game files.** Pick your `data.pak`, a folder that contains it (it searches for `system/apps/6r72/data.pak`) or a `.zip` backup. The file is checked and copied into the local `game/` folder.
+2. **Build the game.** Compiles the engine with Rust. If Rust is missing, the launcher offers to run the official installer (`rustup`).
+3. **HD textures (optional).** Downloads [Real-ESRGAN ncnn-vulkan](https://github.com/xinntao/Real-ESRGAN) (checksum-verified) and upscales every texture and sprite 4x from your own data. It takes about an hour, shows progress, and can be stopped and resumed at any time.
+4. **Play.**
+
+Everything stays on your PC: the launcher never uploads anything, and the `game/` folder (game data, HD textures, saves) is excluded from git.
+
+### Manual build
+```bash
+cd ptg_reforged
+cargo build --release
+# copy target/release/ptg_reforged.exe next to your `system/` folder and run it
+```
+
+Reforged looks for the original archive at `system/apps/6r72/data.pak` and for HD textures in `assets_hd/overrides/`, either next to the executable or up to three folders above it:
 
 ```text
 <game folder>/
@@ -111,22 +128,12 @@ Reforged looks for the original archive at `system/apps/6r72/data.pak`, either n
 └── assets_hd/overrides/             ← optional, generated HD textures
 ```
 
-### Building
-```bash
-cd ptg_reforged
-cargo build --release
-# copy target/release/ptg_reforged.exe next to your `system/` folder and run it
-```
-
-### Optional: HD textures
-The HD textures are **generated locally from your own data** and are never distributed. With [Real-ESRGAN ncnn-vulkan](https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan) extracted to `tools/realesrgan/`:
+The launcher steps are also available from the command line:
 
 ```bash
-cd ptg_reforged
-PTG_HD_MODE=run PTG_HD_WORK=<scratch dir> cargo test --release hd_pipeline -- --ignored --nocapture
+PathwayToGloryReforged.exe --check-data <path to data.pak>
+PathwayToGloryReforged.exe --generate-hd --realesrgan <folder with realesrgan-ncnn-vulkan.exe>
 ```
-
-This writes `assets_hd/overrides/*.png`, which the game picks up automatically. Interrupted runs resume where they stopped.
 
 ## Controls
 
@@ -153,7 +160,10 @@ ptg_reforged/src/
 ├── render/     2.5D battle renderer, HD shaders, slideshows
 ├── ui/         menus, HUD, debrief, shared "concrete & brass" skin
 ├── audio/      music, voices and effects
+├── cli.rs      launcher modes (--check-data, --generate-hd)
+├── hd_pipeline.rs  Real-ESRGAN HD texture generation
 └── main.rs     app loop, input and the test suite
+tools/launcher/ setup launcher (started by Launcher.bat)
 tools/          offline helpers (HD asset export)
 ```
 
